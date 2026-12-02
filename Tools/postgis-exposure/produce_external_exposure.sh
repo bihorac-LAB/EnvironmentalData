@@ -95,6 +95,9 @@ csv_header_sql_list() {
   echo "${CSV_HEADER_COLS[*]}"
 }
 
+# IDs are digits; drop spaces and Windows line endings (an env file saved with CRLF ends each list with \r).
+DATA_SOURCES=${DATA_SOURCES//[[:space:]]/}
+VARIABLES=${VARIABLES//[[:space:]]/}
 IFS=',' read -r -a DATA_SOURCE_LIST <<< "$DATA_SOURCES"
 IFS=',' read -r -a VARIABLE_LIST <<< "$VARIABLES"
 GEO_SUBSET_SOURCES=()
@@ -315,8 +318,13 @@ FROM (
         WHEN NULLIF(domain_id, '') ~ '^[-]?[0-9]+$' THEN NULLIF(domain_id, '')::integer
         ELSE NULL
       END AS domain_id,
+      -- Whole numbers, also written as 1234.0 (a common spreadsheet export), within the integer person_id range.
       CASE
-        WHEN NULLIF(entity_id, '') ~ '^[-]?[0-9]+$' THEN NULLIF(entity_id, '')::integer
+        WHEN NULLIF(entity_id, '') ~ '^[-]?[0-9]+([.]0+)?$' THEN
+          CASE
+            WHEN NULLIF(entity_id, '')::numeric BETWEEN -2147483648 AND 2147483647 THEN NULLIF(entity_id, '')::numeric::integer
+            ELSE NULL
+          END
         ELSE NULL
       END AS entity_id,
       CASE
@@ -336,6 +344,17 @@ check_status "Normalizing LOCATION_HISTORY.csv"
 LOC_HIST_COUNT=$(psql -U postgres -t -c "SELECT count(*) FROM working.location_history" | xargs)
 LOC_HIST_SKIPPED=$((RAW_LOC_HIST_COUNT - LOC_HIST_COUNT))
 echo "Loaded ${LOC_HIST_COUNT} valid LOCATION_HISTORY rows; skipped ${LOC_HIST_SKIPPED} rows missing required start_date or invalid timing."
+# person_id comes from entity_id; say so when it will be blank instead of leaving it to be found in the output.
+BAD_ENTITY=$(psql -U postgres -AXqtc "
+  SELECT count(*)
+  FROM working.location_history_raw
+  WHERE NULLIF(entity_id, '') IS NOT NULL
+    AND CASE WHEN entity_id ~ '^[-]?[0-9]+([.]0+)?$' THEN entity_id::numeric NOT BETWEEN -2147483648 AND 2147483647
+             ELSE true END")
+if [ "${BAD_ENTITY:-0}" -gt 0 ]; then
+  echo "WARNING: ${BAD_ENTITY} LOCATION_HISTORY row(s) have an entity_id that is not a whole number between -2147483648 and 2147483647; their person_id will be blank in EXTERNAL_EXPOSURE."
+fi
+
 
 # Verify load
 if [ "$LOC_COUNT" -eq "0" ]; then
@@ -670,6 +689,17 @@ else
   if [ "$(find "$RUN_TMP/assign" -name '*.ok' | wc -l)" -ne "$expected" ]; then
     echo "ERROR: Placing points in polygons failed for some chunks; see the errors above."
     exit 1
+  fi
+  if [ -n "$AREAS" ]; then
+    read -r OUTSIDE_POINTS OUTSIDE_LOCATIONS <<< "$(psql -U postgres -AXqt -F ' ' -c "
+      ANALYZE working.lk_loc_area;
+      SET enable_nestloop = off;
+      SELECT count(DISTINCT lm.pt_id), count(DISTINCT lm.location_id)
+      FROM working.lk_merge lm
+      WHERE NOT EXISTS (SELECT 1 FROM working.lk_loc_area la WHERE la.pt_id = lm.pt_id)")"
+    if [ "${OUTSIDE_POINTS:-0}" -gt 0 ]; then
+      echo "WARNING: ${OUTSIDE_POINTS} of ${POINT_COUNT} point(s), at ${OUTSIDE_LOCATIONS} location(s), are outside every polygon of the requested data sources and get no rows. Coordinates of 0,0 or outside the US are the usual cause."
+    fi
   fi
   stage_done "assign_points"
 

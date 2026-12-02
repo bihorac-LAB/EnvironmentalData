@@ -360,6 +360,7 @@ Add any of these to the `docker run` command in Step 2 as `--env NAME=value`.
 - You can run Step 4 again in the same container, for example after changing `LOCATION.csv`; data sources already loaded into it are not downloaded again.
 - Delete `test/.linkage_state*` and `test/.linkage_cache` when you no longer need them. They hold derived data for your locations and copies of the public data sources.
 - A variable whose source is missing (for example, its data source is not in `DATA_SOURCES` or failed to download) produces no rows, and the output names it in a `WARNING` line.
+- The output also prints a `WARNING` with a count when some `entity_id` values cannot become a `person_id`, and when some points are outside every polygon, for example coordinates of `0,0`. The rest of the run is unaffected.
 
 ---
 
@@ -580,6 +581,7 @@ Works as intended. ALL CAPS, all lowercase, spelled-out suffixes, and common typ
 | One person, several addresses over time | `entity_id 5` at location `5` (`2015-01-01` → `2018-01-01`), then location `14` (`2018-01-01` → blank) | Works as intended; this is the table's primary purpose. Leave `end_date` blank for the current address. |
 | Impossible or missing date | `start_date = "2021-13-45"` or `""` | Both end up blank in the output; the log warns and gives the row numbers. |
 | Blank or junk concept ids | `relationship_type_concept_id = ""` or `"abc"`; `domain_id = ""` | Filled with the defaults `32848` and `1147314`, with no warning. Safe to leave blank if you do not have them. |
+| `entity_id` written as a decimal or as text | `entity_id = "1234.0"` or `"A-17"` | In Step 4, `1234.0` is read as `1234`. Text, fractions and numbers above 2,147,483,647 give a blank `person_id`, and the log prints a `WARNING` with the number of rows. |
 
 ### 8. Rows That Abort the Entire Run
 
