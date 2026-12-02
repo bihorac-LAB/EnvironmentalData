@@ -8,12 +8,10 @@ This repository provides a **reproducible workflow** to geocode patient location
 ---
 ## 📑 Table of Contents
 - [Exposome Geocoder: Input Preparation and Usage Guide](#exposome-geocoder--input-preparation-and-usage-guide)
-  - [📑 Table of Contents](#-table-of-contents)
   - [Overview](#overview)
   - [Input Options](#input-options)
     - [Option 1: Address](#option-1-address)
-    - [Option 2: Coordinates](#option-2-coordinates)
-    - [Option 3: OMOP CDM](#option-3-omop-cdm)
+    - [Option 2: OMOP CDM](#option-2-omop-cdm)
   - [Usage Guide](#usage-guide)
     - [Step 1: Prepare Input Data](#step-1-prepare-input-data)
     - [Step 2: Generate LOCATION Tables](#step-2-generate-location-tables)
@@ -27,23 +25,32 @@ This repository provides a **reproducible workflow** to geocode patient location
     - [Step 5: Validate \& Inspect Outputs](#step-5-validate--inspect-outputs)
     - [Step 6: Site-level Date Shifting (Optional)](#step-6-site-level-date-shifting-optional)
     - [Step 7: Upload \& Centralized De-identification](#step-7-upload--centralized-de-identification)
-  - [References \& sample files](#references--sample-files)
+  - [References \& Sample Files](#references--sample-files)
   - [Related Office Hours](#related-office-hours)
   - [Appendix: Geocoding Workflow](#appendix-geocoding-workflow)
     - [Method: DeGAUSS Toolkit (Docker-based)](#method-degauss-toolkit-docker-based)
     - [Script Reference](#script-reference)
     - [Environment Variables](#environment-variables)
+  - [Appendix: Edge Case Reference](#appendix-edge-case-reference)
+    - [1. Silently Wrong Results](#1-silently-wrong-results)
+    - [2. Incomplete Addresses That Still Resolve](#2-incomplete-addresses-that-still-resolve)
+    - [3. Coordinates Supplied in Your Input](#3-coordinates-supplied-in-your-input)
+    - [4. Street Text Normalization](#4-street-text-normalization)
+    - [5. ZIP Field](#5-zip-field)
+    - [6. Placeholders and Non-US Addresses](#6-placeholders-and-non-us-addresses)
+    - [7. LOCATION\_HISTORY](#7-location_history)
+    - [8. Rows That Abort the Entire Run](#8-rows-that-abort-the-entire-run)
 ---
 
 ## Overview
 
 This workflow uses **two separate Docker containers** to take patient addresses or coordinates all the way to an analysis-ready exposure file:
 
-1. **Exposome Geocoder Container (`prismaplab/exposome-geocoder:1.0.4`)**  
+1. **Exposome Geocoder Container (`prismaplab/exposome-geocoder:1.0.5`)**  
    Converts addresses or coordinates into OMOP `LOCATION` / `LOCATION_HISTORY` tables with latitude and longitude.
 
 2. **Exposome Linkage Container**, built locally from [`Tools/postgis-exposure`](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/postgis-exposure) in this repository  
-   Spatially joins those tables with environmental and social determinant datasets (ADI, SVI, EJI, AHRQ) to produce `EXTERNAL_EXPOSURE.csv`. Build this image from the cloned repository for now; the published `ghcr.io/chorus-ai/chorus-postgis-exposure:main` tag has not yet been rebuilt against the current code, though it will be shortly.
+   Spatially joins those tables with environmental and social determinant datasets (ADI, SVI, EJI, AHRQ) to produce `EXTERNAL_EXPOSURE.csv`. You can build this image from the cloned repository or pull the image CHoRUS publishes from the same code, `ghcr.io/chorus-ai/chorus-postgis-exposure:main@sha256:06768ff5163ce6c98031f98c7c368bf88a67795636e89236f966c68ccc1661ca` (see the note in [Step 4](#step-4-gis-linkage-with-postgis-exposure-tool)).
 
 The path is the same for every site:
 
@@ -60,7 +67,7 @@ Your data  →  Step 2: Address_to_LOCATION.py  →  LOCATION.csv          →  
 You need to prepare **only ONE** of the following data elements per encounter.  
 
 ### Option 1: Address
-Sample input files [here](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/address_files/input)
+Sample input files [here](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/geocoding/input)
 
 - **Format A: Multi-Column Address**
 
@@ -82,84 +89,41 @@ Sample input files [here](https://github.com/bihorac-LAB/EnvironmentalData/tree/
 
 ---
 
-### Option 2: Coordinates
-
-Sample input files [here](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/latlong_files/input)
-
-| location_id | latitude   | longitude | entity_id | year |
-|-------------|------------|-----------|-----------|------|
-| 1           | 30.353463  | -81.6749  | 1         | 2015 |
-| 2           | 29.634219  | -82.3433  | 2         | 2015 |
-
-> ⚠️ **Required for every row:** a non-blank `location_id` (these are **not** auto-generated, so supply your own; they should be site specific). The script exits with an error listing the offending rows if any `location_id` is blank.
-
----
-
-### Option 3: OMOP CDM
+### Option 2: OMOP CDM
 
 If your source data already lives in an OMOP CDM database, extract the following tables first, then run [Step 2](#step-2-generate-location-tables) on the exported CSVs.
 
 | Table              | Required Columns |
 |--------------------|------------------------------------------------------|
-| person             | person_id                                            |
-| visit_occurrence   | visit_occurrence_id, visit_start_date, visit_end_date, person_id |
-| location           | location_id, address_1, address_2, city, state, zip, location_source_value, country_concept_id, country_source_value, latitude, longitude |
+| location           | location_id, address_1, address_2, city, state, zip, county, location_source_value, country_concept_id, country_source_value, latitude, longitude |
 | location_history   | location_id, relationship_type_concept_id, domain_id, entity_id, start_date, end_date |
 
----
-
-#### Optional Supporting Files
-
-Including the following optional files will help streamline the **end-to-end workflow** between geocoding and exposome linkage:
-
-- [`LOCATION.csv`](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/address_files/input/LOCATION.csv)  
-- [`LOCATION_HISTORY.csv`](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/address_files/input/LOCATION_HISTORY.csv)
+Sample input files: 
+- [`LOCATION.csv`](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/geocoding/input/LOCATION.csv)  
+- [`LOCATION_HISTORY.csv`](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/geocoding/input/LOCATION_HISTORY.csv)
 
 > **Important**: Do not date-shift your `LOCATION` / `LOCATION_HISTORY` files before linkage. Date shifting, if used, should occur after linkage in [Step 6](#step-6-site-level-date-shifting-optional).
 
 If these files are provided during **geocoding**, the output will automatically include the updated latitude and longitude information required for the linkage container. If they are **not** provided, `Address_to_LOCATION.py` builds both files for you from your input CSV, so no manual step is needed.
 
-##### LOCATION.csv (Follows CDM format)
-
-Sample file [here](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/PostGIS-output/LOCATION.csv)
-
-| location_id | address_1 | address_2 | city | state | zip | county | location_source_value | country_concept_id | country_source_value | latitude | longitude |
-|-------------|-----------|-----------|------|-------|-----|--------|----------------------|-------------------|---------------------|----------|-----------|
-| 1           | 1248 N Blackstone Ave | | FRESNO | CA | 93703 | | UNITED STATES OF AMERICA | | UNITED STATES OF AMERICA | 36.75891146 | -119.7902719 |
-
-##### LOCATION_HISTORY.csv (Follows CDM format)
-
-Sample file [here](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/PostGIS-output/LOCATION_HISTORY.csv)
-
-| location_id | relationship_type_concept_id | domain_id | entity_id | start_date | end_date |
-|-------------|------------------------------|-----------|-----------|------------|----------|
-| 1           | 32848                        | 1147314   | 3763      | 2019-01-01 | 2019-12-31 |
-
 > **On dates.** `start_date` is taken from `start_date`, `visit_start_date`, or a 4-digit `year` (as `YYYY-01-01`), in that order. `end_date` is taken only from `end_date` or `visit_end_date`; it is **not** inferred from `year`. When a value cannot be derived it is left **blank** rather than filled with a placeholder, and the run logs a warning naming the affected rows.
-
 ---
 
 ## Usage Guide
 
 ### Step 1: Prepare Input Data
 Prepare **only ONE** of the data elements as indicated under the [Input Options](#input-options) per encounter.  
-For **Option 1 (Address)** or **Option 2 (Coordinates)**, your data must be in a **CSV file** format. 
+For **Option 1 (Address)** or **Option 2 (OMOP)**, your data must be in a **CSV file** format. 
 
 #### Folder Structure
 - Place the CSV file(s) in a dedicated folder
-  - 📂 `input_address/`  *(for address-based data)*  
-  - 📂 `input_coordinates/`  *(for coordinate-based data)* 
-- Optionally, include:
-  -    `LOCATION.csv`
-  -   `LOCATION_HISTORY.csv`
-    
+  - 📂 `input_address/` 
 > ⚠️ Only `.csv` files are supported. Convert `.xlsx` or other formats before running the tool.
-
 ---
 
 ### Step 2: Generate LOCATION Tables
 
-**Container:** `prismaplab/exposome-geocoder:1.0.4`  
+**Container:** `prismaplab/exposome-geocoder:1.0.5` (digest `sha256:004704e92580f1032ea4cf91e52deede62e4315ae9bebbf6c3a3ad4db754b07b`)  
 Ensure **Docker Desktop** is running.
 
 This step produces the `LOCATION.csv` and `LOCATION_HISTORY.csv` that the linkage container consumes in [Step 4](#step-4-gis-linkage-with-postgis-exposure-tool).
@@ -172,19 +136,17 @@ docker run -it --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e HOST_PWD="$(pwd)" \
   -w /workspace \
-  prismaplab/exposome-geocoder:1.0.4 \
+  prismaplab/exposome-geocoder:1.0.5@sha256:004704e92580f1032ea4cf91e52deede62e4315ae9bebbf6c3a3ad4db754b07b \
   /app/code/Address_to_LOCATION.py -i <input_folder_path>
 ```
 
 #### For Windows
-- Open Command Prompt or PowerShell
-- Run command `wsl`
-- Execute the same command as above inside your WSL terminal.
+- Open Command Prompt
 
 Example, if your file is inside 📂`input_address/`:
 
 ```bash
-docker run -it --rm   -v "$(pwd)":/workspace   -v /var/run/docker.sock:/var/run/docker.sock   -e HOST_PWD="$(pwd)"   -w /workspace   prismaplab/exposome-geocoder:1.0.4   /app/code/Address_to_LOCATION.py -i input_address
+docker run -it --rm   -v "%cd%":/workspace   -v /var/run/docker.sock:/var/run/docker.sock   -e HOST_PWD="%cd%"   -w /workspace   prismaplab/exposome-geocoder:1.0.5@sha256:004704e92580f1032ea4cf91e52deede62e4315ae9bebbf6c3a3ad4db754b07b   /app/code/Address_to_LOCATION.py -i input_address
 ```
 
 > ℹ️ The script launches the DeGAUSS geocoder in a nested Docker container, which is why the command mounts the Docker socket and passes `HOST_PWD`. All geocoding runs **locally**; no address data leaves your machine.
@@ -209,7 +171,6 @@ The tier used for each row is recorded in the `modifier_source_value` column of 
 ### Step 3: Output Structure
 
 Outputs are written to an `output/` folder created alongside your input folder.
-
 ```
 output/
 ├── LOCATION.csv                        # OMOP CDM LOCATION + modifier_source_value
@@ -218,7 +179,7 @@ output/
 └── geocode_failures_<timestamp>.csv    # rows that could not be geocoded
 ```
 
-Sample outputs: [demo/address_files/output](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/address_files/output)
+Sample outputs: [demo/geocoding/output](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/geocoding/output)
 
 `LOCATION.csv` carries the 12 standard OMOP CDM `LOCATION` columns plus a 13th, `modifier_source_value`, recording which fallback tier produced each coordinate. **This extra column is expected by the linkage container**, whose `location_raw` table declares it explicitly. Do not strip it.
 
@@ -282,7 +243,7 @@ To confirm what a given ID is before requesting it, look the number up in the re
 #### Expected Outputs
 - `EXTERNAL_EXPOSURE.csv` containing linked indices (ADI, SVI, EJI, AHRQ metrics).
 
-Sample file [here](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/PostGIS-output/EXTERNAL_EXPOSURE.csv)
+Sample file [here](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/GIS-linkage/EXTERNAL_EXPOSURE.csv)
 
 ---
 
@@ -306,17 +267,24 @@ cp /path/to/output/LOCATION_HISTORY.csv ./test/
 
 **Step 1: Set the variable and data-source lists.**
 
+#### Linux / macOS (Bash)
 ```bash
 export VARIABLES="96,98,100,102,110,112,116,118,120,122,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,156,157,159,197,199,201,203,211,213,217,254,256,258,260,268,270,274,276,278,280,284,285,286,287,288,289,290,291,292,293,294,295,296,297,298,314,315,317,319,334,360,362,364,366,374,378,380,382,384,386,391,392,393,394,395,396,397,398,399,400,401,402,403,404,405,422,423,470,496,498,500,502,510,514,516,518,520,522,527,528,529,530,531,532,533,534,535,536,537,538,539,540,541,558,559,592,593,594,595,601,603,611,612,613,614,615,616,617,618,622,623,632,633,674,675,676,677,678,681,685,687,689,691,692,693,694,695,696,717,718,719,720,721,722,723,724,729,730,739,740,831,832,833,834,835,836,1795,1796,1797,1798,1799,1800,1801,1802,1803,1804,1805,1806,1807,1808,1809,1810,1811,1812,1813,1814,1815,1816,1817,1818,1819,1820,1821,1822,1823,1824,1825,1826,1827,1828,1829,1830,1831,1832,1833,1834,1835,1836,1837,1838,1839,1840,1841,1842,1843,1844,1845,1846,1847,1848,1849,1850,1851,1852,1853,1854,2322,2323,2324,2325,2326,2327,2328,2329,2330,2331,2332,2333,2334,2335,2336,2421,2422,2423,2424,2425,2426,2427,2428,2429,2430,2431,2432,2433,2434,2435,2436,2437,2438,2439,2440,2441,2442,2443,2444,2445,2446,2447,2448,2449,2583,2584,2585,2586,2587,2588,2589,2590,2591,2592,2593,2594,2595,2596,2597,3214,3215,3216,3217,3218,3219,3220,3221,3222,3223,3224,3225,3226,3227,3228,3229,3230,3231,3232,3233,3234,3235,3831,3832,3833,3834,3835,3836,3837,3838,3839,3840,3841,3842,3843,3844,3845,3846,3847,3848,3849,3850,3851,3852,3853,3854,3855,3856,3857,3858,3859,4179,4180,4181,4182,4183,4184,4185,4186,4187,4188,4189,4190,4191,4192,4221,4222,4223,4224,4225,4226,4227,4228,4229,4230,4231,4232,4233,4234,4235,4236,4237,4238,4239,4240,4241,4242,4243,4244,4245,4246,4247,4248,4249,4315,4316,4317,4318,4319,4320,4321,4322,4323,4324,4325,4326,4327,4328,4329,4352,4353,4354,4355,4356,4357,4358,4359,4360,4361,4362,4363,4364,4365,4366,4367,4368,4369,4370,4371,4372,4373,4374,4375,4376,4377,4378,4379,4380,4381,4382,4383,4384,4385,4386,4387,4388,4957,4958,4959,4960,4961,4962,4963,4964,4965,4966,4967,4968,4969,4970,4971,5032,5033,5034,5035,5036,5037,5038,5039,5040,5041,5042,5043,5044,5045,5046,5047,5048,5049,5050,5051,5052,5053,5054,5055,5056,5057,5058,5059,5060,5061,5062,5063,5064,5065,5066,5067,5068,5069,5070,5071,5072,5073,5074,5075,5076,5077,5078,5079,5080,5081,5082,5083,5084,5085,5086,5087,5088,5089,5090,5091"
 export DATA_SOURCES="7700,9910,9914,9916,9918,9920,9922,8822,8824,10515,10520,10523,11209,11210,11211,11212,11213,11214,11215,11216,11217,11218,11219,11220,11221,11222,11223"
 ```
 
-> These are the full canonical lists, reproduced verbatim from the [postgis-exposure README](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/postgis-exposure/README.md#deploy), which remains the authoritative source. If you are re-running after a while, check there for the current set. `VARIABLES` IDs come from `VRBL_SRC_SIMPLE.csv`; `DATA_SOURCES` IDs from `DATA_SRC_SIMPLE.csv`.
+#### Windows (Command Prompt)
+```
+SET "VARIABLES=96,98,100,102,110,112,116,118,120,122,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,156,157,159,197,199,201,203,211,213,217,254,256,258,260,268,270,274,276,278,280,284,285,286,287,288,289,290,291,292,293,294,295,296,297,298,314,315,317,319,334,360,362,364,366,374,378,380,382,384,386,391,392,393,394,395,396,397,398,399,400,401,402,403,404,405,422,423,470,496,498,500,502,510,514,516,518,520,522,527,528,529,530,531,532,533,534,535,536,537,538,539,540,541,558,559,592,593,594,595,601,603,611,612,613,614,615,616,617,618,622,623,632,633,674,675,676,677,678,681,685,687,689,691,692,693,694,695,696,717,718,719,720,721,722,723,724,729,730,739,740,831,832,833,834,835,836,1795,1796,1797,1798,1799,1800,1801,1802,1803,1804,1805,1806,1807,1808,1809,1810,1811,1812,1813,1814,1815,1816,1817,1818,1819,1820,1821,1822,1823,1824,1825,1826,1827,1828,1829,1830,1831,1832,1833,1834,1835,1836,1837,1838,1839,1840,1841,1842,1843,1844,1845,1846,1847,1848,1849,1850,1851,1852,1853,1854,2322,2323,2324,2325,2326,2327,2328,2329,2330,2331,2332,2333,2334,2335,2336,2421,2422,2423,2424,2425,2426,2427,2428,2429,2430,2431,2432,2433,2434,2435,2436,2437,2438,2439,2440,2441,2442,2443,2444,2445,2446,2447,2448,2449,2583,2584,2585,2586,2587,2588,2589,2590,2591,2592,2593,2594,2595,2596,2597,3214,3215,3216,3217,3218,3219,3220,3221,3222,3223,3224,3225,3226,3227,3228,3229,3230,3231,3232,3233,3234,3235,3831,3832,3833,3834,3835,3836,3837,3838,3839,3840,3841,3842,3843,3844,3845,3846,3847,3848,3849,3850,3851,3852,3853,3854,3855,3856,3857,3858,3859,4179,4180,4181,4182,4183,4184,4185,4186,4187,4188,4189,4190,4191,4192,4221,4222,4223,4224,4225,4226,4227,4228,4229,4230,4231,4232,4233,4234,4235,4236,4237,4238,4239,4240,4241,4242,4243,4244,4245,4246,4247,4248,4249,4315,4316,4317,4318,4319,4320,4321,4322,4323,4324,4325,4326,4327,4328,4329,4352,4353,4354,4355,4356,4357,4358,4359,4360,4361,4362,4363,4364,4365,4366,4367,4368,4369,4370,4371,4372,4373,4374,4375,4376,4377,4378,4379,4380,4381,4382,4383,4384,4385,4386,4387,4388,4957,4958,4959,4960,4961,4962,4963,4964,4965,4966,4967,4968,4969,4970,4971,5032,5033,5034,5035,5036,5037,5038,5039,5040,5041,5042,5043,5044,5045,5046,5047,5048,5049,5050,5051,5052,5053,5054,5055,5056,5057,5058,5059,5060,5061,5062,5063,5064,5065,5066,5067,5068,5069,5070,5071,5072,5073,5074,5075,5076,5077,5078,5079,5080,5081,5082,5083,5084,5085,5086,5087,5088,5089,5090,5091"
+SET "DATA_SOURCES=7700,9910,9914,9916,9918,9920,9922,8822,8824,10515,10520,10523,11209,11210,11211,11212,11213,11214,11215,11216,11217,11218,11219,11220,11221,11222,11223"
+```
+> These are the full canonical lists, reproduced verbatim from the [postgis-exposure README](https://github.com/chorus-ai/chorus-container-apps/blob/main/postgis-exposure/README.md#deploy), which remains the authoritative source. If you are re-running after a while, check there for the current set. `VARIABLES` IDs come from `VRBL_SRC_SIMPLE.csv`; `DATA_SOURCES` IDs from `DATA_SRC_SIMPLE.csv`.
 
 **Step 2: Build the image and start the Postgres/PostGIS container.**
 
 Build the image, then start the container. Both commands run from `Tools/postgis-exposure` and reuse the `VARIABLES` and `DATA_SOURCES` exports from Step 1.
 
+#### Linux / macOS (Bash)
 ```bash
 docker build -t chorus-postgis-exposure-local .
 
@@ -328,7 +296,19 @@ docker run --rm --name postgis-chorus \
     -d chorus-postgis-exposure-local:latest
 ```
 
-> ℹ️ **Build locally rather than pulling the published image.** `ghcr.io/chorus-ai/chorus-postgis-exposure:main` has not yet been rebuilt against the current code, so it may not match what this guide describes. A refreshed image is expected soon; once it lands you can swap `-d chorus-postgis-exposure-local:latest` for `-d ghcr.io/chorus-ai/chorus-postgis-exposure:main` and drop the `docker build` line. Every later step is identical either way.
+#### Windows (Command Prompt)
+```
+docker build -t chorus-postgis-exposure-local .
+
+docker run --rm --name postgis-chorus ^
+    --env POSTGRES_PASSWORD="dummy" ^
+    --env VARIABLES ^
+    --env DATA_SOURCES ^
+    -v ./test:/source ^
+    -d chorus-postgis-exposure-local:latest
+```
+
+> ℹ️ **Local build or published image.** CHoRUS builds `ghcr.io/chorus-ai/chorus-postgis-exposure` from the same `postgis-exposure` code ([chorus-ai/chorus-container-apps](https://github.com/chorus-ai/chorus-container-apps/tree/894d540a72ef0913f5d83fb1543440280e5164e3/postgis-exposure), revision `894d540a`). To run the exact image used in our benchmark, drop the `docker build` line and replace `-d chorus-postgis-exposure-local:latest` with `-d ghcr.io/chorus-ai/chorus-postgis-exposure:main@sha256:06768ff5163ce6c98031f98c7c368bf88a67795636e89236f966c68ccc1661ca`. A local build installs whatever `postgis/postgis:16-3.4-alpine` and Alpine packages are current, so its PostgreSQL, PostGIS, and GDAL versions can differ from the published image (PostgreSQL 16.4, PostGIS 3.4.3, GDAL 3.9.2). Every later step is identical either way.
 
 > `POSTGRES_PASSWORD=dummy` is safe as-is: the database is local to this throwaway container and is never exposed off-host.
 
@@ -359,7 +339,7 @@ docker stop postgis-chorus
 ```
 
 #### Notes & Tips
-- Run these commands in Terminal (Mac) or WSL/PowerShell/Command Prompt on Windows; WSL is more robust for Docker on Windows.
+- Run these commands in Terminal (Mac) or ommand Prompt on Windows
 - Run all commands from the `Tools/postgis-exposure` directory; the `-v ./test:/source` mount is relative to it.
 - If your site needs more variables, expand `VARIABLES` accordingly.
 - **Important**: The container may only run successfully once. To rerun, you may need to delete the container and image, then rebuild.
@@ -368,7 +348,7 @@ docker stop postgis-chorus
 
 ### Step 5: Validate & Inspect Outputs
 
-`EXTERNAL_EXPOSURE.csv` is in **long format** (one row per location, person, variable, and year), not one row per patient. Sample output: [demo/PostGIS-output](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/PostGIS-output).
+`EXTERNAL_EXPOSURE.csv` is in **long format** (one row per location, person, variable, and year), not one row per patient. Sample output: [demo/GIS-linkage](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/GIS-linkage).
 
 Open `EXTERNAL_EXPOSURE.csv` and confirm:
 
@@ -417,11 +397,11 @@ See [Date Shifting SOP for More Details](https://github.com/chorus-ai/Chorus_SOP
 - Sample files: [Geocoding Demo Files](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo)
 
 #### GIS Linkage
-- **Container documentation:** [postgis-exposure README](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/postgis-exposure/README.md): authoritative source for the linkage container's deploy commands and the current `VARIABLES` / `DATA_SOURCES` lists.
+- **Container documentation:** [postgis-exposure README](https://github.com/chorus-ai/chorus-container-apps/blob/main/postgis-exposure/README.md): authoritative source for the linkage container's deploy commands and the current `VARIABLES` / `DATA_SOURCES` lists.
 - Sample files: [PostGIS Exposure CSVs](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/postgis-exposure/csv)
   - **Site-specific:** `LOCATION`, `LOCATION_HISTORY`
   - **Centrally managed:** `DATA_SRC_SIMPLE`, `VRBL_SRC_SIMPLE`
-- Sample linkage output: [demo/PostGIS-output](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/PostGIS-output)
+- Sample linkage output: [demo/GIS-linkage](https://github.com/bihorac-LAB/EnvironmentalData/tree/main/Tools/demo/GIS-linkage)
 
 ---
 
@@ -458,6 +438,8 @@ This appendix outlines the scripts and Docker-based DeGAUSS toolkit used interna
 | Purpose                  | Docker Image                                     |
 |--------------------------|--------------------------------------------------|
 | Address to Coordinates   | `ghcr.io/degauss-org/geocoder:3.3.0`             |
+
+The script starts DeGAUSS by tag. To confirm that your local copy is the build we tested, check that `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/degauss-org/geocoder:3.3.0` ends in `sha256:39bbcb4a2c8f832dbf3d957285bbe23081095a839ab162360044a7ddd539dbf4`.
 
 Executed internally as:
 
@@ -506,3 +488,88 @@ All are optional; defaults are applied when unset.
 > 🔒 **Privacy note on `ENABLE_GEOPY_PARSE`.** This variable is **off by default and should stay off**. When set to `1`, the script sends normalized addresses to **Nominatim, OpenStreetMap's public geocoding web service**, which means address data leaves your environment. This is incompatible with this toolkit's stated guarantee of local-only processing. Do not enable it on patient data.
 >
 > Note that the unrelated `pgeocode.Nominatim` used internally for ZIP centroid lookups is a **local offline dataset** and performs no network calls. The two share a name but are not the same thing.
+
+---
+
+## Appendix: Edge Case Reference
+
+How `Address_to_LOCATION.py` (`1.0.4`) behaves on real-world input.
+
+### 1. Silently Wrong Results
+
+⚠️ Every case below is **reported as a successful geocode**. Nothing downstream flags them.
+
+| Case | Example | What actually happens |
+|------|---------|-----------------------|
+| `0, 0` coordinates | `latitude = 0, longitude = 0` | Accepted as **Level 1**. |
+| Latitude and longitude swapped | `latitude = -82.3441, longitude = 29.6392` | Accepted as **Level 1** |
+| Impossible latitude | `latitude = 95.1234, longitude = -82.6403` | Rejected at first, then recycled into its ZIP's average and re-emitted as **Level 4 with `95.1234` still attached**. |
+| Full state name instead of code | `state = "Georgia"` → `GE`; `"Mississippi"` → `MI` | The first two letters are kept blindly. `GE` is not a state, so the ZIP+4 lookup fails for that row; `MI` is Michigan. **Send two-letter codes.** |
+| Mixed date formats in one column | `2018-03-15` and `03/15/2018` | The format of the **first row** wins; every date not matching it is blanked (logged). Which rows survive depends on row order, so re-sorting the file changes the result. **Use `YYYY-MM-DD` throughout.** |
+| `end_date` before `start_date` | `start_date = 2021-01-01`, `end_date = 2019-01-01` | Accepted silently; order is never checked. Any exposure window built from that row is empty. |
+| Orphan `location_id` | `9999` present in `LOCATION_HISTORY.csv` only | Accepted and written straight to output. Referential integrity against `LOCATION.csv` is not checked. |
+| Spelled-out or misspelled street suffix | `1250 West 16th Streett` | The address parser runs **before** the spelling fixes, so the suffix lands in the wrong field: street → `1250 W 16th`, city → `Street Jacksonville`. `12345 State Highway 26` → street `12345 26`. Coordinates usually still arrive via ZIP, but the cleaned address in the output is wrong. Sending `St` / `Ave` / `Blvd` / `Hwy` avoids this entirely. |
+
+### 2. Incomplete Addresses That Still Resolve
+
+The tool tries the full address first, then falls back to coarser location information. An incomplete address is usually not fatal.
+
+| Case | Example | Outcome |
+|------|---------|---------|
+| ZIP only, no street or city | `state = "FL", zip = "33414"` | Accepted → ZIP centroid, labelled `Level 4 \| lat/long generated from zip5`. |
+| Street present, city missing | `address_1 = "3415 sw 39th blvd", state = "FL", zip = "32608"` | Accepted. Street normalized to `3415 SW 39th Blvd`. |
+| Street with no house number | `"Millhopper Rd", Gainesville, 32653` | Imprecise match, so the row drops to ZIP level rather than failing. |
+| PO Box | `"PO Box 1234"` | Cannot match a building → falls back to ZIP level. |
+| Intersection | `"Main St & 1st Ave"` | Splits badly (`Ave Jacksonville` ends up in city). ZIP-level result. |
+
+### 3. Coordinates Supplied in Your Input
+
+| Case | Example | Outcome |
+|------|---------|---------|
+| Non-numeric values | `latitude = "N/A", longitude = "unknown"` | Both ignored; row falls through to normal address geocoding. Correct behaviour. |
+| Only one of the pair | `latitude = 25.7617, longitude = ""` | Ignored, falls through. |
+
+### 4. Street Text Normalization
+
+Works as intended. ALL CAPS, all lowercase, spelled-out suffixes, and common typos are corrected.
+
+| Input | Becomes | Note |
+|-------|---------|------|
+| `8441 HELEN TERRACE` | `8441 Helen Ter` | Case and suffix normalized |
+| `2060 Continental Ave, Sutie 200` | `… Ste 200` | Common misspellings corrected |
+| `1200 O'Brien Rd` | `1200 O Brien Rd` | Apostrophes and periods removed; fine for geocoding, but affects later exact-text matching |
+| `1234 Ponce de León Blvd` | `1234 Ponce De León Blvd` | Accented characters preserved |
+
+### 5. ZIP Field
+
+| Case | Example | Outcome |
+|------|---------|---------|
+| ZIP+4 (best ZIP-level result) | `zip = "32608-1234"` | Split into ZIP5 `32608` and ZIP9 `326081234`. If present in the reference data the row resolves at **Level 3**, more precise than a plain ZIP. Hyphen optional. |
+| ⚠️ Leading zero lost in Excel | `zip = "2134"` (should be `02134`, Boston) | At least five digits are required and **no padding is applied**, so the row **fails completely**. The single most common ZIP problem. **Export ZIP as text, not as a number**. |
+| Exported as a number with a decimal | `zip = "32608.0"` | Recovered correctly to `32608`, though a stray `0` ends up in `address_2`. |
+| Well-formed but nonexistent | `zip = "00000"` or `"99999"` | Passes the five-digit format check but is absent from the reference data → failure report reason `ZIP5 not found in HUD crosswalk`. |
+
+### 6. Placeholders and Non-US Addresses
+
+| Case | Example | Outcome |
+|------|---------|---------|
+| Placeholder words instead of values | `address_1 = "Not Stated"`, `city = "UNKNOWN"`, `city = "N/A"` | `Not Stated`, `Unknown`, `N/A`, `None`, `Null`, `Missing` and similar are recognized as placeholders when explaining a failure. The row **can still receive a ZIP-level position**, so a placeholder address does not necessarily mean a failed row. A genuinely blank field is cleaner than writing `Unknown` into it. |
+| Address outside the United States | `"483 Bay St, Toronto, ON, M5V 3L9"` | The postal code contains only three digits, so it is discarded, and the geocoder covers the US only. Row fails. Non-US addresses are out of scope today. |
+
+### 7. LOCATION_HISTORY
+
+| Case | Example | Outcome |
+|------|---------|---------|
+| One person, several addresses over time | `entity_id 5` at location `5` (`2015-01-01` → `2018-01-01`), then location `14` (`2018-01-01` → blank) | Works as intended; this is the table's primary purpose. Leave `end_date` blank for the current address. |
+| Impossible or missing date | `start_date = "2021-13-45"` or `""` | Both end up blank in the output; the log warns and gives the row numbers. |
+| Blank or junk concept ids | `relationship_type_concept_id = ""` or `"abc"`; `domain_id = ""` | Filled with the defaults `32848` and `1147314`, with no warning. Safe to leave blank if you do not have them. |
+
+### 8. Rows That Abort the Entire Run
+
+Two checks run **before** any geocoding. They abort the whole job rather than skipping the offending row, so one bad row means **no output at all**.
+
+| Case | Example | Outcome |
+|------|---------|---------|
+| Blank `location_id` | `location_id = ""` (address and ZIP fine) | Run stops: `ALERT: Input must include non-blank location_id for every row. Row numbers: 2`. IDs need not be numeric. |
+| No address **and** no ZIP on the same row | `address_1 = ""` and `zip = ""` | Run stops: `ALERT: Each input row must include either address or zip for LOCATION output generation. Row numbers: 2`. Either field alone is enough. |
+| No `location_id` **column** at all | a raw extract whose header is `street,city,state,zip,year,entity_id` | Every row reads as blank `location_id`, so the first check stops the run and nothing is produced. Add the column before running. The demo inputs [`multi_column_address_data.csv`](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/geocoding/input/multi_column_address_data.csv) and [`single_column_address_data.csv`](https://github.com/bihorac-LAB/EnvironmentalData/blob/main/Tools/demo/geocoding/input/single_column_address_data.csv) each carry `location_id` as their first column for exactly this reason. |
